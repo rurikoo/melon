@@ -1,5 +1,5 @@
 {
-  description = "Rust project";
+  description = "Android Bionic dynamic linker library for Linux";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
@@ -21,6 +21,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
+  inputs.self.submodules = true;
 
   outputs =
     {
@@ -49,13 +50,27 @@
 
           rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
           craneLib = (crane.mkLib pkgs).overrideToolchain (_: rustToolchain);
-          nativeBuildInputs = [ pkgs.pkg-config ];
-          buildInputs = [ pkgs.openssl ];
+          nativeBuildInputs = [
+            pkgs.pkg-config
+            pkgs.cmake
+          ];
+          buildInputs = [ pkgs.zlib ];
 
-          src = craneLib.cleanCargoSource ./.;
+          src = lib.fileset.toSource {
+            root = ./.;
+            fileset = lib.fileset.unions [
+              (craneLib.fileset.commonCargoSources ./.)
+              ./CMakeLists.txt
+              ./cpp
+              ./include
+              ./third_party
+            ];
+          };
+
           commonArgs = {
             inherit src nativeBuildInputs buildInputs;
             strictDeps = true;
+            dontUseCmakeConfigure = true;
           };
 
           cargoArtifacts = craneLib.buildDepsOnly commonArgs;
@@ -104,13 +119,7 @@
               }
             );
             fmt = craneLib.cargoFmt { inherit src; };
-            nextest = craneLib.cargoNextest (
-              commonArgs
-              // {
-                inherit cargoArtifacts;
-                cargoNextestExtraArgs = "--no-tests=pass";
-              }
-            );
+            nextest = craneLib.cargoNextest (commonArgs // { inherit cargoArtifacts; });
             formatting = treefmtEval.config.build.check self;
           };
 
@@ -132,8 +141,6 @@
 
             env = {
               RUST_BACKTRACE = "1";
-              # runtime libraries for gui/graphics crates, uncomment and extend if needed:
-              # LD_LIBRARY_PATH = lib.makeLibraryPath [ pkgs.wayland pkgs.libxkbcommon pkgs.vulkan-loader ];
             }
             // lib.optionalAttrs useMold {
               CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
