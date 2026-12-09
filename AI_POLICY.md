@@ -1,1 +1,0 @@
-third_party/etc/AI_POLICY.md
