@@ -1,3 +1,6 @@
 [submodule "third_party/mcpe-linker"]
 	path = third_party/mcpe-linker
 	url = https://github.com/rurikoo/mcpe-linker.git
+[submodule "third_party/etc"]
+	path = third_party/etc
+	url = https://github.com/rurikoo/etc.git
