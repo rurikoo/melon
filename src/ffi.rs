@@ -28,6 +28,8 @@ pub struct MelonDlInfo {
     pub saddr: *mut c_void,
 }
 
+pub type MelonDlAddrCb = unsafe extern "C" fn(info: *const MelonDlInfo, ctx: *mut c_void);
+
 unsafe extern "C" {
     pub fn melon_linker_init();
     pub fn melon_update_ld_library_path(ld_library_path: *const c_char);
@@ -38,6 +40,7 @@ unsafe extern "C" {
         count: usize,
     ) -> *mut c_void;
     pub fn melon_unload_library(handle: *mut c_void) -> c_int;
+    pub fn melon_retire_library(handle: *mut c_void);
     pub fn melon_relocate(handle: *mut c_void, symbols: *const MelonSymbol, count: usize) -> bool;
 
     pub fn melon_dlopen(filename: *const c_char, flags: u32) -> *mut c_void;
@@ -46,13 +49,14 @@ unsafe extern "C" {
         flags: u32,
         hooks: *mut MelonHook,
         count: usize,
+        hooks_skipped: *mut bool,
     ) -> *mut c_void;
     pub fn melon_dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     pub fn melon_dlsym_default(symbol: *const c_char) -> *mut c_void;
     pub fn melon_dlclose(handle: *mut c_void) -> c_int;
     pub fn melon_dlerror() -> *const c_char;
 
-    pub fn melon_dladdr(addr: *const c_void, info: *mut MelonDlInfo) -> bool;
+    pub fn melon_dladdr(addr: *const c_void, cb: MelonDlAddrCb, ctx: *mut c_void) -> bool;
     pub fn melon_get_library_base(handle: *mut c_void) -> usize;
     pub fn melon_get_library_code_region(
         handle: *mut c_void,

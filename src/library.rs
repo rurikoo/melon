@@ -117,7 +117,12 @@ impl Library {
         Ok(unsafe { cast_symbol(ptr) })
     }
 
-    pub fn relocate<S: AsRef<str>>(
+    /// add or override symbols and re-run relocations on this loaded library
+    ///
+    /// # Safety
+    /// every address must be valid for the ABI of its symbol, remain valid while referenced,
+    /// and not race with concurrent execution through this library's relocations
+    pub unsafe fn relocate<S: AsRef<str>>(
         &self,
         symbols: impl IntoIterator<Item = (S, *mut c_void)>,
     ) -> Result<(), Error> {
@@ -189,7 +194,11 @@ impl VirtualLibrary {
         Ok(unsafe { cast_symbol(ptr) })
     }
 
-    pub fn relocate<S: AsRef<str>>(
+    /// add or override symbols on this virtual library
+    ///
+    /// # Safety
+    /// every address must be valid for the ABI expected by dependents and remain valid while referenced
+    pub unsafe fn relocate<S: AsRef<str>>(
         &self,
         symbols: impl IntoIterator<Item = (S, *mut c_void)>,
     ) -> Result<(), Error> {
@@ -226,7 +235,7 @@ impl Drop for VirtualLibrary {
     fn drop(&mut self) {
         if !self.handle.is_null() {
             unsafe {
-                let _ = ffi::melon_unload_library(self.handle);
+                ffi::melon_retire_library(self.handle);
             }
             self.handle = ptr::null_mut();
         }

@@ -125,18 +125,18 @@ fn links_so_against_virtual_library_and_runs_ctor() {
     fs::remove_file(&dep_stub).expect("remove stub");
 
     CTOR_VALUE.store(0, Ordering::SeqCst);
-    let vlib = linker
-        .load_virtual_library(
+    let vlib = unsafe {
+        linker.load_virtual_library(
             "libmelon_t1_dep.so",
             [
                 ("dep_add", rust_dep_add as *mut c_void),
                 ("dep_notify_ctor", rust_dep_notify_ctor as *mut c_void),
             ],
         )
-        .expect("register virtual library");
+    }
+    .expect("register virtual library");
 
-    let plugin = linker
-        .open(&plugin_path, OpenFlags::NOW | OpenFlags::LOCAL)
+    let plugin = unsafe { linker.open(&plugin_path, OpenFlags::NOW | OpenFlags::LOCAL) }
         .expect("open plugin library");
 
     assert_eq!(CTOR_VALUE.load(Ordering::SeqCst), 42);
@@ -214,8 +214,7 @@ fn open_with_hooks_overrides_symbol_and_exposes_original() {
 
     ORIG_TARGET_FN.store(ptr::null_mut(), Ordering::SeqCst);
     let mut hooks = [Hook::new("target_fn", hooked_target_fn as *mut c_void)];
-    let lib = linker
-        .open_with_hooks(&lib_path, OpenFlags::NOW, &mut hooks)
+    let lib = unsafe { linker.open_with_hooks(&lib_path, OpenFlags::NOW, &mut hooks) }
         .expect("open library with hooks");
 
     assert!(
@@ -237,7 +236,22 @@ fn open_with_hooks_overrides_symbol_and_exposes_original() {
         unsafe { ptr::read((&raw const orig_ptr).cast::<extern "C" fn(i32) -> i32>()) };
     assert_eq!(orig(5), 15);
 
+    // calling open_with_hooks on an already-loaded library must fail cleanly without setting
+    // original to replacement or leaking a refcount
+    let mut second_hooks = [Hook::new("target_fn", hooked_target_fn as *mut c_void)];
+    let err = unsafe { linker.open_with_hooks(&lib_path, OpenFlags::NOW, &mut second_hooks) }
+        .expect_err("hooks on already-loaded library must error");
+    assert_eq!(err.operation(), "dlopen_ext");
+    assert!(second_hooks[0].original.is_null());
+
     lib.close().expect("close hooked library");
+
+    // verify no refcount leaked, a fresh open_with_hooks succeeds now that lib is closed
+    let mut third_hooks = [Hook::new("target_fn", hooked_target_fn as *mut c_void)];
+    let reloaded = unsafe { linker.open_with_hooks(&lib_path, OpenFlags::NOW, &mut third_hooks) }
+        .expect("re-opening with hooks after close should succeed");
+    assert!(!third_hooks[0].original.is_null());
+    reloaded.close().expect("close reloaded library");
 }
 
 extern "C" fn relocated_value_fn() -> i32 {
@@ -265,15 +279,13 @@ fn relocate_overrides_symbol_after_load() {
         &[],
     );
 
-    let lib = linker
-        .open(&lib_path, OpenFlags::NOW)
-        .expect("open library");
+    let lib = unsafe { linker.open(&lib_path, OpenFlags::NOW) }.expect("open library");
 
     let read_value: extern "C" fn() -> i32 =
         unsafe { lib.symbol("read_value").expect("lookup read_value") };
     assert_eq!(read_value(), 7);
 
-    lib.relocate([("value_fn", relocated_value_fn as *mut c_void)])
+    unsafe { lib.relocate([("value_fn", relocated_value_fn as *mut c_void)]) }
         .expect("relocate value_fn");
 
     let value_fn: extern "C" fn() -> i32 =
@@ -330,19 +342,19 @@ fn resolves_transitive_dt_needed_via_ld_library_path() {
 
     fs::remove_file(&base_stub).expect("remove base stub");
 
-    let vbase = linker
-        .load_virtual_library(
+    let vbase = unsafe {
+        linker.load_virtual_library(
             "libmelon_t4_base.so",
             [("base_mul", rust_base_mul as *mut c_void)],
         )
-        .expect("register base virtual library");
+    }
+    .expect("register base virtual library");
 
     linker
         .update_ld_library_path(mid_dir.path())
         .expect("update LD_LIBRARY_PATH");
 
-    let top = linker
-        .open(&top_path, OpenFlags::NOW)
+    let top = unsafe { linker.open(&top_path, OpenFlags::NOW) }
         .expect("open top library resolving mid via LD_LIBRARY_PATH");
 
     let top_entry: extern "C" fn(i32) -> i32 =
@@ -428,16 +440,15 @@ fn links_and_invokes_jni_onload_entry_point() {
     JNI_GET_ENV_VERSION.store(0, Ordering::SeqCst);
     JNI_LOG_CODE.store(0, Ordering::SeqCst);
 
-    let vlog = linker
-        .load_virtual_library(
+    let vlog = unsafe {
+        linker.load_virtual_library(
             "libmelon_t5_log.so",
             [("melon_log", rust_android_log as *mut c_void)],
         )
-        .expect("register log virtual library");
+    }
+    .expect("register log virtual library");
 
-    let lib = linker
-        .open(&jni_path, OpenFlags::NOW)
-        .expect("open JNI library");
+    let lib = unsafe { linker.open(&jni_path, OpenFlags::NOW) }.expect("open JNI library");
 
     let jni_onload: extern "C" fn(*mut c_void, *mut c_void) -> i32 =
         unsafe { lib.symbol("JNI_OnLoad").expect("lookup JNI_OnLoad") };
@@ -468,26 +479,29 @@ extern "C" fn global_marker() -> i32 {
 fn validates_errors_and_global_lookup() {
     let linker = Linker::init();
 
-    let missing = linker
-        .open("/nonexistent/melon_missing_library.so", OpenFlags::NOW)
+    let missing = unsafe { linker.open("/nonexistent/melon_missing_library.so", OpenFlags::NOW) }
         .expect_err("missing library must error");
     assert_eq!(missing.operation(), "dlopen");
     assert!(!missing.message().is_empty());
 
-    let empty_name = linker
-        .load_virtual_library::<&str>("", [])
+    let empty_name = unsafe { linker.load_virtual_library::<&str>("", []) }
         .expect_err("empty virtual library name must error");
     assert_eq!(empty_name.operation(), "load_virtual_library");
 
-    let null_sym = linker
-        .load_virtual_library("libmelon_t6_bad.so", [("bad", ptr::null_mut())])
-        .expect_err("null symbol address must error");
+    let overlong_name = "a".repeat(4096);
+    let too_long = unsafe { linker.load_virtual_library::<&str>(&overlong_name, []) }
+        .expect_err("PATH_MAX basename must return Err instead of aborting");
+    assert_eq!(too_long.operation(), "load_virtual_library");
+
+    let null_sym =
+        unsafe { linker.load_virtual_library("libmelon_t6_bad.so", [("bad", ptr::null_mut())]) }
+            .expect_err("null symbol address must error");
     assert_eq!(null_sym.operation(), "load_virtual_library");
 
     let mut bad_hooks = [Hook::new("foo", ptr::null_mut())];
-    let null_hook = linker
-        .open_with_hooks("/nonexistent/a.so", OpenFlags::NOW, &mut bad_hooks)
-        .expect_err("null hook replacement must error");
+    let null_hook =
+        unsafe { linker.open_with_hooks("/nonexistent/a.so", OpenFlags::NOW, &mut bad_hooks) }
+            .expect_err("null hook replacement must error");
     assert_eq!(null_hook.operation(), "dlopen_ext");
 
     assert!(linker.dladdr(ptr::null()).is_none());
@@ -501,8 +515,7 @@ fn validates_errors_and_global_lookup() {
         &[],
     );
 
-    let lib = linker
-        .open(&global_path, OpenFlags::NOW | OpenFlags::GLOBAL)
+    let lib = unsafe { linker.open(&global_path, OpenFlags::NOW | OpenFlags::GLOBAL) }
         .expect("open global library");
 
     let missing_sym = lib
@@ -517,12 +530,13 @@ fn validates_errors_and_global_lookup() {
         unsafe { ptr::read((&raw const found_global).cast::<extern "C" fn() -> i32>()) };
     assert_eq!(exported(), 55);
 
-    let vlib = linker
-        .load_virtual_library(
+    let vlib = unsafe {
+        linker.load_virtual_library(
             "libmelon_t6_vlib.so",
             [("marker", global_marker as *mut c_void)],
         )
-        .expect("register virtual library");
+    }
+    .expect("register virtual library");
     let marker: extern "C" fn() -> i32 =
         unsafe { vlib.symbol("marker").expect("dlsym on virtual library") };
     assert_eq!(marker(), 314);
@@ -541,8 +555,7 @@ fn validates_errors_and_global_lookup() {
         "#,
         &[],
     );
-    let unresolved = linker
-        .open(&broken_path, OpenFlags::NOW)
+    let unresolved = unsafe { linker.open(&broken_path, OpenFlags::NOW) }
         .expect_err("unresolved symbol must fail dlopen");
     assert_eq!(unresolved.operation(), "dlopen");
     assert!(
@@ -550,4 +563,82 @@ fn validates_errors_and_global_lookup() {
         "expected missing symbol name in error, got: {}",
         unresolved.message()
     );
+}
+
+extern "C" fn retired_v1() -> i32 {
+    11
+}
+
+extern "C" fn retired_v2() -> i32 {
+    22
+}
+
+#[test]
+fn dropping_busy_virtual_library_releases_after_dependent_closes() {
+    let linker = Linker::init();
+    let dir = TempDir::new("retired-vlib");
+
+    let dep_stub = compile_so(
+        dir.path(),
+        "libmelon_t7_dep.so",
+        "libmelon_t7_dep.so",
+        "int dep_val(void) { return 0; }",
+        &[],
+    );
+
+    let dir_l = format!("-L{}", dir.path().display());
+    let plugin_path = compile_so(
+        dir.path(),
+        "libmelon_t7_plugin.so",
+        "libmelon_t7_plugin.so",
+        r#"
+        extern int dep_val(void);
+        int get_val(void) { return dep_val(); }
+        "#,
+        &[&dir_l, "-Wl,--no-as-needed", "-lmelon_t7_dep"],
+    );
+
+    fs::remove_file(&dep_stub).expect("remove stub");
+
+    let vlib = unsafe {
+        linker.load_virtual_library(
+            "libmelon_t7_dep.so",
+            [("dep_val", retired_v1 as *mut c_void)],
+        )
+    }
+    .expect("register v1 virtual library");
+
+    let plugin = unsafe { linker.open(&plugin_path, OpenFlags::NOW) }.expect("open plugin");
+
+    // drop virtual library while plugin still depends on it
+    drop(vlib);
+
+    // dependent plugin must keep working until closed
+    let get_val: extern "C" fn() -> i32 =
+        unsafe { plugin.symbol("get_val").expect("lookup get_val") };
+    assert_eq!(get_val(), 11);
+
+    // closing the last dependent must reap the retired virtual library
+    plugin.close().expect("close plugin");
+
+    // re-opening must fail because libmelon_t7_dep.so was unloaded instead of leaked
+    let missing = unsafe { linker.open(&plugin_path, OpenFlags::NOW) }
+        .expect_err("retired virtual library should be unloaded after dependent closes");
+    assert_eq!(missing.operation(), "dlopen");
+
+    // re-registering the same soname with a new implementation must take effect
+    let vlib2 = unsafe {
+        linker.load_virtual_library(
+            "libmelon_t7_dep.so",
+            [("dep_val", retired_v2 as *mut c_void)],
+        )
+    }
+    .expect("register v2 virtual library");
+    let plugin2 = unsafe { linker.open(&plugin_path, OpenFlags::NOW) }.expect("open plugin v2");
+    let get_val2: extern "C" fn() -> i32 =
+        unsafe { plugin2.symbol("get_val").expect("lookup get_val v2") };
+    assert_eq!(get_val2(), 22);
+
+    plugin2.close().expect("close plugin v2");
+    vlib2.unload().expect("unload v2 virtual library");
 }

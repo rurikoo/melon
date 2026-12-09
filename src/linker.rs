@@ -74,6 +74,27 @@ pub struct DlInfo {
     pub symbol_addr: *mut c_void,
 }
 
+unsafe extern "C" fn copy_dl_info(info: *const ffi::MelonDlInfo, ctx: *mut c_void) {
+    let raw = unsafe { &*info };
+    let out = unsafe { &mut *ctx.cast::<Option<DlInfo>>() };
+    let file_name = (!raw.fname.is_null()).then(|| {
+        unsafe { CStr::from_ptr(raw.fname) }
+            .to_string_lossy()
+            .into_owned()
+    });
+    let symbol_name = (!raw.sname.is_null()).then(|| {
+        unsafe { CStr::from_ptr(raw.sname) }
+            .to_string_lossy()
+            .into_owned()
+    });
+    *out = Some(DlInfo {
+        file_name,
+        file_base: raw.fbase,
+        symbol_name,
+        symbol_addr: raw.saddr,
+    });
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Linker(());
 
@@ -95,7 +116,12 @@ impl Linker {
         Ok(())
     }
 
-    pub fn load_virtual_library<S: AsRef<str>>(
+    /// register a virtual library backed by host symbol pointers
+    ///
+    /// # Safety
+    /// every registered address must be valid for the ABI expected by libraries linking against it
+    /// and remain valid while any loaded library references it
+    pub unsafe fn load_virtual_library<S: AsRef<str>>(
         &self,
         name: &str,
         symbols: impl IntoIterator<Item = (S, *mut c_void)>,
@@ -121,7 +147,13 @@ impl Linker {
         Ok(VirtualLibrary::from_raw(handle))
     }
 
-    pub fn open(&self, path: impl AsRef<Path>, flags: OpenFlags) -> Result<Library, Error> {
+    /// load a native ELF shared library with the Bionic linker
+    ///
+    /// # Safety
+    /// loading executes the library's DT_INIT/DT_INIT_ARRAY constructors (and unloading later
+    /// runs DT_FINI/DT_FINI_ARRAY); the library, its dependencies, and any registered virtual
+    /// symbols they invoke must be valid and uphold native safety invariants
+    pub unsafe fn open(&self, path: impl AsRef<Path>, flags: OpenFlags) -> Result<Library, Error> {
         let c_path = CString::new(path.as_ref().as_os_str().as_bytes())
             .map_err(|_| Error::new("dlopen", "path contains NUL"))?;
 
@@ -136,14 +168,22 @@ impl Linker {
         Ok(Library::from_raw(handle))
     }
 
-    pub fn open_with_hooks(
+    /// load a native ELF shared library and install symbol hooks before relocation and constructor
+    ///
+    /// returns an error if the library is already loaded, because hooks cannot be applied after
+    /// initial load
+    ///
+    /// # Safety
+    /// same requirements as [Linker::open], plus each hook 'replacement' pointer must match the
+    /// ABI of the hooked symbol and remain valid while the library is loaded
+    pub unsafe fn open_with_hooks(
         &self,
         path: impl AsRef<Path>,
         flags: OpenFlags,
         hooks: &mut [Hook<'_>],
     ) -> Result<Library, Error> {
         if hooks.is_empty() {
-            return self.open(path, flags);
+            return unsafe { self.open(path, flags) };
         }
         let c_path = CString::new(path.as_ref().as_os_str().as_bytes())
             .map_err(|_| Error::new("dlopen_ext", "path contains NUL"))?;
@@ -151,7 +191,8 @@ impl Linker {
         let mut names = Vec::with_capacity(hooks.len());
         let mut raw = Vec::with_capacity(hooks.len());
 
-        for hook in hooks.iter() {
+        for hook in hooks.iter_mut() {
+            hook.original = ptr::null_mut();
             if hook.replacement.is_null() {
                 return Err(Error::new(
                     "dlopen_ext",
@@ -176,11 +217,24 @@ impl Linker {
             raw_hook.name = c_name.as_ptr();
         }
 
+        let mut hooks_skipped = false;
         let handle = unsafe {
             let _ = ffi::melon_dlerror();
-            ffi::melon_dlopen_hooks(c_path.as_ptr(), flags.bits(), raw.as_mut_ptr(), raw.len())
+            ffi::melon_dlopen_hooks(
+                c_path.as_ptr(),
+                flags.bits(),
+                raw.as_mut_ptr(),
+                raw.len(),
+                &mut hooks_skipped,
+            )
         };
         if handle.is_null() {
+            if hooks_skipped {
+                return Err(Error::new(
+                    "dlopen_ext",
+                    "cannot install hooks on an already-loaded library",
+                ));
+            }
             return Err(Error::from_dlerror(
                 "dlopen_ext",
                 "failed to load library with hooks",
@@ -223,34 +277,8 @@ impl Linker {
             return None;
         }
 
-        let mut raw = ffi::MelonDlInfo {
-            fname: ptr::null(),
-            fbase: ptr::null_mut(),
-            sname: ptr::null(),
-            saddr: ptr::null_mut(),
-        };
-
-        let ok = unsafe { ffi::melon_dladdr(addr, &mut raw) };
-        if !ok {
-            return None;
-        }
-
-        let file_name = (!raw.fname.is_null()).then(|| {
-            unsafe { CStr::from_ptr(raw.fname) }
-                .to_string_lossy()
-                .into_owned()
-        });
-        let symbol_name = (!raw.sname.is_null()).then(|| {
-            unsafe { CStr::from_ptr(raw.sname) }
-                .to_string_lossy()
-                .into_owned()
-        });
-
-        Some(DlInfo {
-            file_name,
-            file_base: raw.fbase,
-            symbol_name,
-            symbol_addr: raw.saddr,
-        })
+        let mut out: Option<DlInfo> = None;
+        let ok = unsafe { ffi::melon_dladdr(addr, copy_dl_info, (&raw mut out).cast::<c_void>()) };
+        if ok { out } else { None }
     }
 }
