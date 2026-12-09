@@ -136,6 +136,8 @@
               pkgs.cargo-deny
               pkgs.cargo-audit
               pkgs.bacon
+              pkgs.cmake
+              pkgs.gcc
             ]
             ++ lib.optionals useMold [ pkgs.mold ];
 
