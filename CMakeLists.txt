@@ -15,8 +15,9 @@ get_target_property(_linker_defs linker COMPILE_DEFINITIONS)
 list(TRANSFORM _linker_defs REPLACE "^PATH_MAX=256$" "PATH_MAX=4096")
 set_target_properties(linker PROPERTIES COMPILE_DEFINITIONS "${_linker_defs}")
 
-target_compile_options(linker PRIVATE
-    "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>>:SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/cpp/gcc_compat.hpp>"
+get_target_property(_linker_opts linker COMPILE_OPTIONS)
+set_target_properties(linker PROPERTIES COMPILE_OPTIONS
+    "$<$<OR:$<AND:$<COMPILE_LANGUAGE:C>,$<C_COMPILER_ID:GNU>>,$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>>>:SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/cpp/gcc_compat.hpp>;${_linker_opts}"
 )
 
 add_library(melon_bridge STATIC
