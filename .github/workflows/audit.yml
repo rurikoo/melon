@@ -1,0 +1,24 @@
+name: Audit
+
+on:
+  schedule:
+    - cron: "0 5 * * 1" # mondays at 05:00 UTC
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["Cargo.lock", "deny.toml"]
+  pull_request:
+    branches: [main]
+    paths: ["Cargo.lock", "deny.toml"]
+
+permissions: {}
+
+concurrency:
+  group: audit-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  advisories:
+    uses: rurikoo/.github/.github/workflows/reusable-audit.yml@e3f76436badde74386835feb3210292b12ec3a3d # main
+    permissions:
+      contents: read
